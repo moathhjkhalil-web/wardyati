@@ -1,5 +1,5 @@
 /* Wardiyati service worker: offline app shell, network-first roster. */
-var CACHE = "wardiyati-v1.6.0";
+var CACHE = "wardiyati-v1.7.0";
 var SHELL = ["./", "./index.html", "./manifest.json", "./icon-192.png",
   "./icon-512.png", "./icon-maskable-512.png", "./apple-touch-icon.png", "./icon.svg"];
 self.addEventListener("install", function(e){
