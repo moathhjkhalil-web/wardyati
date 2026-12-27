@@ -121,7 +121,26 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:16px 0}
   padding:10px 20px;border-radius:999px;font-weight:700;z-index:30;opacity:0;pointer-events:none;transition:opacity .25s;
   max-width:92vw;text-align:center}
 .toast.show{opacity:1}
-@media print{nav.tabs,.no-print{display:none}.wrap{padding-bottom:20px}}
+.search-row{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+.search-row input{flex:1;min-width:180px}
+.report-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.report-table{min-width:780px;font-size:.86rem}
+.report-table td,.report-table th{padding:5px 6px;white-space:nowrap}
+.report-table tr.rest-row td{color:var(--muted)}
+@media print{
+  @page{size:A4 landscape;margin:10mm}
+  nav.tabs,.no-print{display:none!important}
+  .wrap{padding-bottom:20px}
+  body.printing-report{background:#fff;color:#000}
+  body.printing-report header.top,body.printing-report #rosterStatus,
+  body.printing-report .toast{display:none!important}
+  body.printing-report .wrap{max-width:none;padding:0}
+  body.printing-report #view .card:not(#hoursReport){display:none!important}
+  body.printing-report #hoursReport{border:0;padding:0;margin:0;background:#fff;color:#000}
+  body.printing-report .report-scroll{overflow:visible}
+  body.printing-report .report-table{min-width:0;width:100%;font-size:10.5pt}
+  body.printing-report .stat{background:#eee}
+}
 </style>
 </head>
 <body>
@@ -557,6 +576,80 @@ function computeSalary(){
     taxBeforeCredits:taxBefore,credits:credits,net:net,nightsCount:nightsCount,longCount:longCount,
     restDays:restDays,weeks:weeks};
 }
+
+/* ---------- monthly hours report (דוח שעתי חודשי) ----------
+   Computed from the same effective data as computeSalary: roster duties
+   with swaps and edit-time overrides applied, Friday/Saturday extras,
+   vacation/sick marks. Daily OT 125/150 above the regular day, Friday
+   by the 42-hour week rule (100% up to 42, then 125/150), Saturday
+   225%, night premium hours at 25%. Vacation/sick days are listed and
+   counted separately; they add no worked hours (salary tab values them
+   inside/against the base salary). This is an app estimate, not the
+   official company report. */
+var HEB_DOW=["א","ב","ג","ד","ה","ו","ש"];
+function decHours(min){ return (min/60).toFixed(2); }
+function computeHoursReport(){
+  var s=S.settings,dm=dutyMap(),m=marks(),ords=sickOrdinals(),days=myCodes(),xs=extras();
+  var byDate={}; days.forEach(function(r){byDate[r.date]=r;});
+  var sunThuByWeek={};
+  days.forEach(function(r){
+    if(m[r.date])return; var d=effectiveDuty(r.date,dm[r.code]); if(!d)return;
+    var wk=weekStart(r.date); sunThuByWeek[wk]=(sunThuByWeek[wk]||0)+d.totalMin;
+  });
+  var rows=[],tot={present:0,regular:0,at100:0,at125:0,at150:0,at225:0,night:0};
+  var workDays=0,vacationDays=0,sickDays=0,sickPaidDays=0;
+  function pushWorked(date,activity,duty,kind){
+    var total=duty.totalMin;
+    var row={date:date,activity:activity,inMin:duty.startMin,outMin:duty.endMin,
+      present:total,regular:0,at100:0,at125:0,at150:0,at225:0,
+      night:dutyFacts(duty,s).nightMin};
+    if(kind==="saturday")row.at225=total;
+    else if(kind==="friday"){
+      var to42=Math.max(0,42*60-(sunThuByWeek[weekStart(date)]||0));
+      row.at100=Math.min(total,to42);
+      var rest=total-row.at100;
+      row.at125=Math.min(rest,120); row.at150=rest-row.at125;
+    }else{
+      row.regular=Math.min(total,s.regularDayMin);
+      var ot=total-row.regular;
+      row.at125=Math.min(ot,120); row.at150=ot-row.at125;
+    }
+    rows.push(row); workDays++;
+    tot.present+=row.present; tot.regular+=row.regular; tot.at100+=row.at100;
+    tot.at125+=row.at125; tot.at150+=row.at150; tot.at225+=row.at225; tot.night+=row.night;
+  }
+  if(!days.length)return {rows:rows,totals:tot,workDays:0,vacationDays:0,sickDays:0,sickPaidDays:0};
+  var extrasByDate={};
+  xs.forEach(function(x){ (extrasByDate[x.date]=extrasByDate[x.date]||[]).push(x); });
+  var cur=days[0].date,last=days[days.length-1].date;
+  xs.forEach(function(x){ if(x.date<cur)cur=x.date; if(x.date>last)last=x.date; });
+  while(cur<=last){
+    var r=byDate[cur],ov=m[cur];
+    if(r&&ov&&ov.status==="vacation"){
+      vacationDays++;
+      rows.push({date:cur,activity:(r.code?r.code+" ":"")+"חופשה (عطلة)",rest:true});
+    }else if(r&&ov&&ov.status==="sick"){
+      sickDays++; var pct=sickPct(ords[cur]||1,s); sickPaidDays+=pct/100;
+      rows.push({date:cur,activity:(r.code?r.code+" ":"")+"מחלה "+pct+"% (مرضية)",rest:true});
+    }else if(r){
+      var d=effectiveDuty(cur,dm[r.code]);
+      if(d)pushWorked(cur,r.code+(d.edited?" ✏️":"")+(r.code!==r.origCode?" (تبديل)":""),d,"regular");
+      else rows.push({date:cur,activity:r.code||"—",rest:true});
+    }
+    (extrasByDate[cur]||[]).forEach(function(x){
+      var duty={code:x.code||"EXTRA",line:"L1",startMin:x.startMin,endMin:x.endMin,
+        totalMin:x.totalMin,type:"Morning"};
+      var w=dow(cur),kind=w===6?"saturday":w===5?"friday":"regular";
+      pushWorked(cur,(x.code||"שעות נוספות")+(x.edited?" ✏️":""),duty,kind);
+    });
+    if(!r&&!(extrasByDate[cur]||[]).length)
+      rows.push({date:cur,rest:true,activity:dow(cur)===6?"שבת (سبت)"
+        :dow(cur)===5?"יום שישי (جمعة)":"מנוחה (راحة)"});
+    cur=addDays(cur,1);
+  }
+  return {rows:rows,totals:tot,workDays:workDays,vacationDays:vacationDays,
+    sickDays:sickDays,sickPaidDays:sickPaidDays};
+}
 function explainDuty(d,s){
   var f=dutyFacts(d,s),out=[];
   out.push("شفت "+typeLabel(d.type)+" على "+lineLabel(d.line)+": بتبدأ "+fmtClock(d.startMin)
@@ -581,7 +674,7 @@ function explainDuty(d,s){
 "use strict";
 /* ---------- UI ---------- */
 var ui={tab:"roster",dutyCode:"",dutyKind:"regular",compareCode:"",
-  swapDate:"",swapMsg:"",swapEligibleOnly:true,pickerQuery:"",pendingImport:null,extraCode:"",
+  swapDate:"",swapMsg:"",swapEligibleOnly:true,swapQuery:"",pickerQuery:"",pendingImport:null,extraCode:"",
   editTimeDate:"",editExtraId:null};
 var TABS=[["roster","روستري"],["duty","شرح سيدور"],["swap","تبديل"],["salary","المعاش"],["more","إعدادات"]];
 var view=document.getElementById("view");
@@ -1142,7 +1235,50 @@ function renderSwap(){
       return ea-eb || Math.abs(a.diffMin)-Math.abs(b.diffMin);
     });
   var okCount=rows.filter(function(r){return r.rest&&r.rest.ok;}).length;
-  var shownRows=ui.swapEligibleOnly?rows.filter(function(r){return r.rest&&r.rest.ok;}):rows;
+  function normCode(v){ return String(v||"").toUpperCase().replace(/[\s_-]+/g,""); }
+  function matchesQuery(r){
+    var q=ui.swapQuery.trim(); if(!q)return true;
+    if(normCode(r.code).indexOf(normCode(q))>=0)return true;
+    if(driverName(r.driver).indexOf(q)>=0)return true;
+    if(String(r.driver[0]).indexOf(q)===0)return true;
+    return false;
+  }
+  function shownRows(){
+    var list=ui.swapEligibleOnly?rows.filter(function(r){return r.rest&&r.rest.ok;}):rows;
+    return list.filter(matchesQuery);
+  }
+  function swapRowHtml(r){
+      var ok=r.rest&&r.rest.ok;
+      return '<div class="swap-row'+(ok?"":" warn-row")+'"><div style="min-width:150px"><b>#'+r.driver[0]+" "+esc(driverName(r.driver))
+        +'</b><br><span class="code">'+esc(r.code)+"</span> "+dutyChip(r.duty)+"</div>"
+        +"<div>"+dutyLine(r.duty)+'<br><span class="muted small">'
+        +(r.diffMin===0?"نفس ساعاتك":(r.diffMin>0?"أطول بـ":"أقصر بـ")+fmtDur(Math.abs(r.diffMin)))
+        +' · فرق الفلوس <b class="'+(r.diffMoney>=0?"pos":"neg")+'">'+moneySigned(r.diffMoney)+"</b></span>"
+        +'<br><span class="'+(ok?"rest-ok":"rest-warn")+'">'
+        +(ok?"✅ يمكن التبديل — ":"⚠️ تحذير: راحة أقل من "+minRestH+" ساعات — ")
+        +esc(restText(r.rest.mine,"إلك"))+" · "+esc(restText(r.rest.theirs,"للزميل"))+"</span></div>"
+        +'<span class="spacer"></span>'
+        +'<button type="button" class="btn ghost small-btn" data-msg="'+r.driver[0]+'">رسالة طلب</button>'
+        +'<button type="button" class="btn small-btn" data-swap="'+r.driver[0]+'">سجّل التبديل</button></div>';
+  }
+  function swapListHtml(){
+    var list=shownRows(),q=ui.swapQuery.trim();
+    if(!list.length){
+      if(q)return '<div class="warn-box">ما في نتائج مطابقة لبحثك «'+esc(q)+'» بهالتاريخ'
+        +(ui.swapEligibleOnly?' مع «إظهار المسموح فقط» مفعّل — جرّب تشيل العلامة عشان تشوف الكل مع التحذيرات.':".")
+        +'</div>';
+      return '<div class="warn-box">ما في ولا سائق بيحقق راحة '+minRestH+' ساعات بهالتاريخ. شيل علامة «إظهار المسموح فقط» عشان تشوف الكل مع التحذيرات.</div>';
+    }
+    return list.map(swapRowHtml).join("");
+  }
+  function updateSwapList(){
+    var box=document.getElementById("swapList"); if(!box)return;
+    box.innerHTML=swapListHtml();
+    var cnt=document.getElementById("swapCount"),q=ui.swapQuery.trim();
+    if(cnt)cnt.textContent=q?("نتائج البحث: "+shownRows().length+" من "+rows.length)
+      :("المعروض: "+shownRows().length+" من "+rows.length);
+    wireSwapButtons();
+  }
   var html='<section class="card"><h2>تبديل شفت</h2>'
     +'<label class="f"><span>التاريخ</span><select id="swapDate">'
     +dates.map(function(d,i){return '<option value="'+d+'"'+(d===ui.swapDate?" selected":"")+">"
@@ -1158,21 +1294,11 @@ function renderSwap(){
     +'<label class="row" style="margin-bottom:12px;cursor:pointer"><input type="checkbox" id="swapEligibleOnly"'
     +(ui.swapEligibleOnly?" checked":"")+' style="width:1.3rem;height:1.3rem">'
     +'<span><b>إظهار المسموح فقط</b> (اللي راحتهم '+minRestH+' ساعات أو أكثر)</span></label>'
-    +(shownRows.length?"":'<div class="warn-box">ما في ولا سائق بيحقق راحة '+minRestH+' ساعات بهالتاريخ. شيل علامة «إظهار المسموح فقط» عشان تشوف الكل مع التحذيرات.</div>')
-    +shownRows.map(function(r){
-      var ok=r.rest&&r.rest.ok;
-      return '<div class="swap-row'+(ok?"":" warn-row")+'"><div style="min-width:150px"><b>#'+r.driver[0]+" "+esc(driverName(r.driver))
-        +'</b><br><span class="code">'+esc(r.code)+"</span> "+dutyChip(r.duty)+"</div>"
-        +"<div>"+dutyLine(r.duty)+'<br><span class="muted small">'
-        +(r.diffMin===0?"نفس ساعاتك":(r.diffMin>0?"أطول بـ":"أقصر بـ")+fmtDur(Math.abs(r.diffMin)))
-        +' · فرق الفلوس <b class="'+(r.diffMoney>=0?"pos":"neg")+'">'+moneySigned(r.diffMoney)+"</b></span>"
-        +'<br><span class="'+(ok?"rest-ok":"rest-warn")+'">'
-        +(ok?"✅ يمكن التبديل — ":"⚠️ تحذير: راحة أقل من "+minRestH+" ساعات — ")
-        +esc(restText(r.rest.mine,"إلك"))+" · "+esc(restText(r.rest.theirs,"للزميل"))+"</span></div>"
-        +'<span class="spacer"></span>'
-        +'<button type="button" class="btn ghost small-btn" data-msg="'+r.driver[0]+'">رسالة طلب</button>'
-        +'<button type="button" class="btn small-btn" data-swap="'+r.driver[0]+'">سجّل التبديل</button></div>';
-    }).join("");
+    +'<div class="search-row"><input type="search" id="swapSearch" '
+    +'placeholder="🔍 ابحث بسيدور (DD29 / L3) أو اسم سائق أو رقمه" value="'+esc(ui.swapQuery)+'">'
+    +'<button type="button" class="btn ghost small-btn" id="swapSearchClear">مسح</button></div>'
+    +'<p class="muted small" id="swapCount" style="margin:0 0 10px"></p>'
+    +'<div id="swapList"></div>';
   if(ui.swapMsg) html+='<div class="msg-box" id="swapMsgBox">'+esc(ui.swapMsg)+"</div>"
     +'<div class="row" style="margin-top:10px"><button type="button" class="btn" id="copyMsg">انسخ الرسالة</button></div>';
   var log=S.swapLog[monthKey()]||[];
@@ -1188,7 +1314,14 @@ function renderSwap(){
   view.innerHTML=html;
   document.getElementById("swapDate").onchange=function(e){ ui.swapDate=e.target.value; ui.swapMsg=""; render(); };
   document.getElementById("swapEligibleOnly").onchange=function(e){ ui.swapEligibleOnly=e.target.checked; render(); };
+  var searchInput=document.getElementById("swapSearch");
+  searchInput.oninput=function(){ ui.swapQuery=searchInput.value; updateSwapList(); };
+  document.getElementById("swapSearchClear").onclick=function(){
+    ui.swapQuery=""; searchInput.value=""; updateSwapList(); searchInput.focus();
+  };
   function rowOf(no){ return rows.filter(function(r){return r.driver[0]===no;})[0]; }
+  updateSwapList();
+  function wireSwapButtons(){
   view.querySelectorAll("[data-msg]").forEach(function(b){
     b.onclick=function(){
       var r=rowOf(Number(b.getAttribute("data-msg"))); if(!r)return;
@@ -1251,6 +1384,77 @@ function renderSwap(){
       save(); render(); toast("تم التراجع");
     };
   });
+  }
+}
+
+/* ---------- monthly hours report UI ---------- */
+function hoursReportHtml(){
+  var rep=computeHoursReport(),t=rep.totals,me=driverByNo(S.driverNo);
+  function cell(min){ return '<td class="num">'+(min?decHours(min):"—")+"</td>"; }
+  var html='<section class="card" id="hoursReport"><h2>דוח שעתי חודשי — تقرير ساعات شهري</h2>'
+    +'<p class="muted small" style="margin:0 0 4px">'+esc(roster().label)
+    +' · '+(me?("#"+me[0]+" "+esc(driverName(me))):"")
+    +' · انعمل بتاريخ '+fmtDate(todayIso())+'</p>'
+    +'<p class="warn-box" style="margin-bottom:10px">تقدير من التطبيق، مش הדוח الرسمي من الشركة. '
+    +'بينحسب من الروستر مع التبديلات وتعديلات الوقت وشفتات الجمعة/السبت وعلامات العطلة/المرضية المسجلة عندك.</p>'
+    +'<div class="row no-print" style="margin-bottom:12px">'
+    +'<button type="button" class="btn" id="reportPrint">🖨️ طباعة / حفظ PDF</button>'
+    +'<button type="button" class="btn ghost" id="reportCsv">⬇️ تنزيل CSV</button></div>'
+    +'<div class="stats">'
+    +'<div class="stat"><b>'+decHours(t.present)+'</b><span>סה"כ נוכח (مجموع حضور)</span></div>'
+    +'<div class="stat"><b>'+decHours(t.regular)+'</b><span>רגילות (عادية)</span></div>'
+    +'<div class="stat"><b>'+decHours(t.at100)+'</b><span>100% (جمعة لحد 42)</span></div>'
+    +'<div class="stat"><b>'+decHours(t.at125)+'</b><span>125%</span></div>'
+    +'<div class="stat"><b>'+decHours(t.at150)+'</b><span>150%</span></div>'
+    +'<div class="stat"><b>'+decHours(t.at225)+'</b><span>225% (سبت)</span></div>'
+    +'<div class="stat"><b>'+decHours(t.night)+'</b><span>ת.ליל 25% (ليل)</span></div>'
+    +'<div class="stat"><b>'+rep.workDays+'</b><span>ימי עבודה (أيام شغل)</span></div>'
+    +'<div class="stat"><b>'+rep.sickDays+'</b><span>מחלה (مرضية) · مدفوع '+rep.sickPaidDays.toFixed(2)+' يوم</span></div>'
+    +'<div class="stat"><b>'+rep.vacationDays+'</b><span>חופשה (عطلة)</span></div>'
+    +"</div>"
+    +'<div class="report-scroll"><table class="report-table"><thead><tr>'
+    +"<th>תאריך</th><th>יום</th><th>פעילות</th><th class=\"num\">כניסה</th><th class=\"num\">יציאה</th>"
+    +"<th class=\"num\">סה\"כ נוכח</th><th class=\"num\">רגילות</th><th class=\"num\">100%</th>"
+    +"<th class=\"num\">125%</th><th class=\"num\">150%</th><th class=\"num\">225%</th>"
+    +"<th class=\"num\">ת.ליל 25%</th></tr></thead><tbody>"
+    +rep.rows.map(function(r){
+      if(r.rest)return '<tr class="rest-row"><td>'+fmtDate(r.date)+"</td><td>"+HEB_DOW[dow(r.date)]
+        +"</td><td>"+esc(r.activity)+'</td><td class="num">—</td><td class="num">—</td>'
+        +'<td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td>'
+        +'<td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>';
+      return "<tr><td>"+fmtDate(r.date)+"</td><td>"+HEB_DOW[dow(r.date)]+"</td><td>"+esc(r.activity)
+        +'</td><td class="num">'+fmtTime(r.inMin)+'</td><td class="num">'+fmtTime(r.outMin)+"</td>"
+        +cell(r.present)+cell(r.regular)+cell(r.at100)+cell(r.at125)+cell(r.at150)
+        +cell(r.at225)+cell(r.night)+"</tr>";
+    }).join("")
+    +'<tr class="total"><td colspan="5">סה"כ (المجموع)</td>'
+    +cell(t.present)+cell(t.regular)+cell(t.at100)+cell(t.at125)+cell(t.at150)
+    +cell(t.at225)+cell(t.night)+"</tr>"
+    +"</tbody></table></div>"
+    +'<p class="muted small">الساعات بصيغة عشرية مثل הדוח الرسمي (8.40 = 8 ساعات و24 دقيقة). '
+    +'أحد–خميس: רגילות لحد '+fmtHours(S.settings.regularDayMin)+' وبعدها 125% لأول ساعتين و150% للباقي. '
+    +'جمعة: 100% لحد ما يكمل الأسبوع 42 ساعة، وبعدها 125%/150%. سبت: 225%. '
+    +'العطلة والمرضية مبينة ومعدودة لحالها بدون ساعات حضور. ✏️ = وقت معدّل يدويًا.</p>'
+    +"</section>";
+  return html;
+}
+function hoursReportCsv(){
+  var rep=computeHoursReport(),t=rep.totals,me=driverByNo(S.driverNo);
+  function q(v){ v=String(v==null?"":v); return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v; }
+  function n(min){ return min?decHours(min):""; }
+  var lines=[];
+  lines.push(["דוח שעתי חודשי",roster().label].map(q).join(","));
+  lines.push(["נהג",me?("#"+me[0]+" "+driverName(me)):""].map(q).join(","));
+  lines.push(["הופק",fmtDate(todayIso()),"تقدير من التطبيق، مش הדוח الرسمي"].map(q).join(","));
+  lines.push(["תאריך","יום","פעילות","כניסה","יציאה","סה\"כ נוכח","רגילות","100%","125%","150%","225%","ת.ליל 25%"].map(q).join(","));
+  rep.rows.forEach(function(r){
+    if(r.rest){ lines.push([fmtDate(r.date),HEB_DOW[dow(r.date)],r.activity,"","","","","","","","",""].map(q).join(",")); return; }
+    lines.push([fmtDate(r.date),HEB_DOW[dow(r.date)],r.activity,fmtTime(r.inMin),fmtTime(r.outMin),
+      n(r.present),n(r.regular),n(r.at100),n(r.at125),n(r.at150),n(r.at225),n(r.night)].map(q).join(","));
+  });
+  lines.push(["סה\"כ","","","","",n(t.present),n(t.regular),n(t.at100),n(t.at125),n(t.at150),n(t.at225),n(t.night)].map(q).join(","));
+  lines.push(["ימי עבודה",rep.workDays,"מחלה",rep.sickDays,"מחלה בתשלום (ימים)",rep.sickPaidDays.toFixed(2),"חופשה",rep.vacationDays].map(q).join(","));
+  return "\ufeff"+lines.join("\r\n");
 }
 
 /* ---------- salary ---------- */
@@ -1296,6 +1500,7 @@ function renderSalary(){
     +'<p class="muted small">تقدير تقريبي حسب القواعد والإعدادات بتبويب «إعدادات» — مش كشف راتب رسمي. '
     +'الأساسي بيغطي ساعات الأحد–الخميس العادية، فاللي بينضاف فوقه هو الإضافي والليل وشفتات الجمعة والسبت.</p>'
     +"</section>"
+    +hoursReportHtml()
     +'<section class="card"><h2>תמריצים וקווי לילה — الحوافز وخطوط الليل</h2>'
     +'<ul class="explain">'
     +'<li><b>חצי סיבוב</b> (نصف سיבוב): '+s.halfRoundPay+' ₪ · <b>סיבוב מלא</b> (سיבוב كامل): '+s.fullRoundPay+' ₪ — علّم العدد على كل يوم من تبويب «روستري».</li>'
@@ -1304,6 +1509,15 @@ function renderSalary(){
     +'<li>علّم زر «קווי לילה» على اليوم اللي اشتغلت فيه خط ليل فعليًا، والمبلغ بينحسب لحاله حسب ساعة انتهاء السيدور.</li>'
     +'</ul></section>';
   view.innerHTML=html;
+  document.getElementById("reportPrint").onclick=function(){
+    document.body.classList.add("printing-report");
+    window.print();
+    setTimeout(function(){document.body.classList.remove("printing-report");},600);
+  };
+  document.getElementById("reportCsv").onclick=function(){
+    download("דוח-שעתי-"+roster().label+".csv",hoursReportCsv(),"text/csv;charset=utf-8");
+    toast("اننزّل ملف CSV ✓");
+  };
 }
 
 /* ---------- settings / import ---------- */
@@ -1325,9 +1539,9 @@ var SETTING_FIELDS=[
   ["nightLineAfter3","קווי לילה מעבר ל-3:00 — بعد 3 بالليل (₪)"],
   ["minRestHours","أقل راحة بين شفتين للتبديل (ساعات)"]
 ];
-function download(name,text){
+function download(name,text,mime){
   if(window.WardiyatiNative&&WardiyatiNative.saveAndShare){ WardiyatiNative.saveAndShare(name,text); return; }
-  var blob=new Blob([text],{type:"application/json"});
+  var blob=new Blob([text],{type:mime||"application/json"});
   var a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=name;
   document.body.appendChild(a); a.click();
   setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},400);
@@ -1738,7 +1952,7 @@ render();
 <script>recordVisit(); heartbeat(); setInterval(heartbeat,60000);</script>
 <script>
 /* PWA: offline shell + version check (web/GitHub Pages only; no-op in APK). */
-var APP_VERSION="1.7.0";
+var APP_VERSION="1.8.0";
 if("serviceWorker" in navigator && location.protocol.indexOf("http")===0
    && location.hostname!=="wardiyati.local"){
   navigator.serviceWorker.register("sw.js").catch(function(){});
