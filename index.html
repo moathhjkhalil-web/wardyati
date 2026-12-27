@@ -75,6 +75,10 @@ code,.code{font-family:ui-monospace,Consolas,monospace;direction:ltr;unicode-bid
 .day .bigcode{font-size:1.25rem}
 .day .times{color:var(--muted);direction:ltr;unicode-bidi:embed}
 .day .acts{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.tag.edited{background:var(--soft);color:var(--accent);border-color:transparent;font-weight:800}
+.time-editor{margin-top:10px;border:1px dashed var(--accent);border-radius:12px;padding:12px;background:var(--soft)}
+.time-editor input[type=text]{direction:ltr;text-align:center;font-weight:700}
+.time-error{color:var(--bad);font-weight:700;margin-top:8px}
 .week-title{font-weight:800;margin:18px 2px 8px;color:var(--muted);font-size:.95rem}
 table{width:100%;border-collapse:collapse}
 td,th{padding:8px 6px;border-bottom:1px solid var(--line);text-align:start;vertical-align:top}
@@ -169,6 +173,7 @@ S.driverNo = (typeof S.driverNo==="number") ? S.driverNo : null;
 S.driverName = S.driverName||""; S.driverMonthKey = S.driverMonthKey||"";
 S.marks = S.marks||{}; S.extras = S.extras||{}; S.overrides = S.overrides||{}; S.incentives = S.incentives||{};
 S.swapLog = S.swapLog||{}; S.imported = S.imported||null; S.visits = S.visits||null;
+S.timeOverrides = (S.timeOverrides&&typeof S.timeOverrides==="object")?S.timeOverrides:{};
 S.updateUrl = S.updateUrl||"";
 if(S.updateUrl.indexOf("USERNAME")>=0)S.updateUrl="";
 if(S.gh&&!S.gh.owner)S.gh.owner="moathhjkhalil-web";
@@ -271,11 +276,13 @@ function setDriverRow(no){
     || (S.extras[mk]&&S.extras[mk].length)
     || (S.overrides[mk]&&Object.keys(S.overrides[mk]).length)
     || (S.swapLog[mk]&&Object.keys(S.swapLog[mk]).length)
-    || (S.incentives[mk]&&Object.keys(S.incentives[mk]).length);
+    || (S.incentives[mk]&&Object.keys(S.incentives[mk]).length)
+    || roster().dates.some(function(dt){return !!S.timeOverrides[dt];});
   if(S.driverNo!=null && S.driverNo!==no && S.driverMonthKey===mk && hasMonthData){
     if(!confirm("تغيير رقمك بهاد الشهر رح يمسح علامات العطلة/المرضية والتبديلات المسجلة لهالشهر، عشان ما تنحسب على شخص غلط. متأكد؟"))
       return false;
     delete S.marks[mk]; delete S.extras[mk]; delete S.overrides[mk]; delete S.swapLog[mk]; delete S.incentives[mk];
+    roster().dates.forEach(function(dt){ delete S.timeOverrides[dt]; });
   }
   S.driverNo=no; S.driverName=row[1]||""; S.driverMonthKey=mk;
   recordVisit(); heartbeat(); save();
@@ -311,6 +318,56 @@ function setIncentive(date,kind,delta){
   save(); render();
 }
 function extras(){ return S.extras[monthKey()]||[]; }
+
+/* Personal shift-time overrides, keyed by ISO date so they survive reloads
+   and monthly roster updates. Stored only on this device; the shared
+   roster data is never changed. An override records the duty code it was
+   made for: if a later roster gives that date a different code, the
+   override is kept but not applied (the UI says so) until the user resets
+   it or the code matches again. */
+function timeOverride(date){
+  var o=S.timeOverrides[date];
+  if(!o||typeof o.startMin!=="number"||typeof o.endMin!=="number")return null;
+  if(!(o.endMin>o.startMin)||o.startMin<0||o.startMin>=1440)return null;
+  return o;
+}
+function timeOverrideApplied(date,duty){
+  var o=timeOverride(date);
+  return !!(o&&duty&&(!o.code||o.code===duty.code));
+}
+/* The duty as this user actually worked it: edited start/end replace the
+   roster times and the paid total becomes the full edited span (for a
+   split duty that means the break is counted too, as entered). */
+function effectiveDuty(date,duty){
+  if(!duty)return duty;
+  if(!timeOverrideApplied(date,duty))return duty;
+  var o=timeOverride(date);
+  return Object.assign({},duty,{startMin:o.startMin,endMin:o.endMin,
+    totalMin:o.endMin-o.startMin,edited:true});
+}
+/* Parse "H:MM"/"HH:MM". End may be written after-midnight style
+   (25:16) or as a clock time earlier than the start (01:16), which is
+   read as next day. Returns {startMin,endMin} or {error:"..."}. */
+function parseShiftTimes(startStr,endStr){
+  function parse(v){
+    var m=/^\s*(\d{1,2}):([0-5]\d)\s*$/.exec(String(v==null?"":v));
+    if(!m)return null;
+    return Number(m[1])*60+Number(m[2]);
+  }
+  var start=parse(startStr),end=parse(endStr);
+  if(start==null||end==null)
+    return {error:"اكتب الوقت بصيغة ساعة:دقيقة، مثال 07:04. النهاية بعد نص الليل بتقدر تكتبها 25:16 أو 01:16."};
+  if(start>=1440)
+    return {error:"وقت البداية لازم يكون بين 00:00 و23:59."};
+  if(end>29*60+59)
+    return {error:"وقت النهاية مش منطقي — أقصى إشي 29:59 (يعني 05:59 فجر اليوم اللي بعده)."};
+  if(end===start)
+    return {error:"البداية والنهاية نفس الوقت — مدة الشفت صفر. صحّح الأوقات."};
+  if(end<start)end+=1440; /* end clock time earlier than start = next day */
+  if(end-start<=0||end-start>24*60)
+    return {error:"مدة الشفت لازم تكون أكثر من صفر وأقل من 24 ساعة."};
+  return {startMin:start,endMin:end};
+}
 
 /* ---------- formatting ---------- */
 function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g,function(c){
@@ -404,11 +461,11 @@ function computeSalary(){
       vacationValue=0,sickDeduction=0,sickPaidValue=0,nightsCount=0,longCount=0;
   var workedDates={},sunThuByWeek={};
   days.forEach(function(r){
-    if(m[r.date])return; var d=dm[r.code]; if(!d)return;
+    if(m[r.date])return; var d=effectiveDuty(r.date,dm[r.code]); if(!d)return;
     var wk=weekStart(r.date); sunThuByWeek[wk]=(sunThuByWeek[wk]||0)+d.totalMin;
   });
   days.forEach(function(r){
-    var d=dm[r.code],ov=m[r.date];
+    var d=effectiveDuty(r.date,dm[r.code]),ov=m[r.date];
     if(ov&&ov.status==="vacation"){ vacationDays++;
       if(d)vacationValue+=estimatePay(d,s,"regular").total; return; }
     if(ov&&ov.status==="sick"){ sickDays++;
@@ -442,7 +499,7 @@ function computeSalary(){
     if(m[date])return; // vacation/sick day: no incentive
     halfRounds+=inc[date].half||0; fullRounds+=inc[date].full||0;
     if(inc[date].nightLine){
-      var d=dm[codeByDate[date]];
+      var d=effectiveDuty(date,dm[codeByDate[date]]);
       nightLineCount++;
       nightLineTotal+=nightLineAmount(date,d?d.endMin:25*60,s);
     }
@@ -476,7 +533,7 @@ function computeSalary(){
   var incomeTax=Math.max(0,taxBefore-credits);
   var net=gross-pension-study-niHealth-incomeTax-s.unionDeduction-s.otherDeductions-s.advances;
   var weekMinutes={};
-  days.forEach(function(r){ if(m[r.date])return; var d=dm[r.code]; if(!d)return;
+  days.forEach(function(r){ if(m[r.date])return; var d=effectiveDuty(r.date,dm[r.code]); if(!d)return;
     var wk=weekStart(r.date); weekMinutes[wk]=(weekMinutes[wk]||0)+d.totalMin; });
   xs.forEach(function(x){ var wk=weekStart(x.date);
     weekMinutes[wk]=(weekMinutes[wk]||0)+x.totalMin; });
@@ -514,7 +571,8 @@ function explainDuty(d,s){
 "use strict";
 /* ---------- UI ---------- */
 var ui={tab:"roster",dutyCode:"",dutyKind:"regular",compareCode:"",
-  swapDate:"",swapMsg:"",swapEligibleOnly:true,pickerQuery:"",pendingImport:null,extraCode:""};
+  swapDate:"",swapMsg:"",swapEligibleOnly:true,pickerQuery:"",pendingImport:null,extraCode:"",
+  editTimeDate:"",editExtraId:null};
 var TABS=[["roster","روستري"],["duty","شرح سيدور"],["swap","تبديل"],["salary","المعاش"],["more","إعدادات"]];
 var view=document.getElementById("view");
 
@@ -639,7 +697,8 @@ function renderRoster(){
     var wk=weekStart(r.date);
     if(wk!==lastWeek){ lastWeek=wk;
       html+='<div class="week-title">أسبوع '+fmtDate(wk)+" – "+fmtDate(addDays(wk,6))+"</div>"; }
-    var d=dm[r.code],ov=m[r.date];
+    var d=dm[r.code],ov=m[r.date],ed=effectiveDuty(r.date,d);
+    var tov=timeOverride(r.date),tovApplied=timeOverrideApplied(r.date,d);
     html+='<div class="day'+(r.date===today?" today":"")+'"><div class="head">'
       +'<span class="date">'+weekdayOf(r.date)+" "+fmtDate(r.date)+"</span>"
       +(r.date===today?'<span class="tag">اليوم</span>':"")
@@ -649,9 +708,16 @@ function renderRoster(){
       +(d?dutyChip(d):"")+'</div>'
       +'<div class="head" style="margin-top:4px"><span class="code bigcode">'+esc(r.code)+"</span>"
       +(r.code!==r.origCode?'<span class="tag">مبدّل (الأصلي <span class="code">'+esc(r.origCode)+"</span>)</span>":"")
-      +(d?'<span>'+dutyLine(d)+"</span>":"")
+      +(ed?'<span>'+dutyLine(ed)+"</span>":"")
+      +(tovApplied?'<span class="tag edited">✏️ معدّل</span>':"")
       +"</div>"
-      +(d?'<div class="row" style="margin-top:6px">'+dutyTags(d)+"</div>":"")
+      +(tovApplied&&d?'<div class="muted small">وقت الروستر الأصلي: <span class="times" dir="ltr">'
+        +fmtClock(d.startMin)+"–"+fmtClock(d.endMin)+(d.endMin>=1440?" (+1)":"")
+        +'</span> · مجموع الروستر '+fmtHours(d.totalMin)+' ساعة — الحساب على وقتك المعدّل.</div>':"")
+      +(tov&&!tovApplied?'<div class="muted small">في تعديل وقت محفوظ لهاليوم على سيدور <span class="code">'
+        +esc(tov.code||"")+'</span>، بس سيدور اليوم تغيّر فالتعديل مش مطبّق. '
+        +'<button type="button" class="btn ghost small-btn" data-reset-time="'+r.date+'">احذف التعديل المحفوظ</button></div>':"")
+      +(ed?'<div class="row" style="margin-top:6px">'+dutyTags(ed)+"</div>":"")
       +'<div class="acts">'
       +'<button type="button" class="btn ghost small-btn'+(ov&&ov.status==="vacation"?" on":"")
         +'" data-mark="vacation" data-date="'+r.date+'">عطلة</button>'
@@ -659,7 +725,9 @@ function renderRoster(){
         +'" data-mark="sick" data-date="'+r.date+'">مرضية</button>'
       +(ov?'<button type="button" class="btn ghost small-btn" data-mark="" data-date="'+r.date+'">إلغاء العلامة</button>':"")
       +(d?'<button type="button" class="btn ghost small-btn" data-explain="'+esc(r.code)+'">اشرح السيدور</button>':"")
+      +(d?'<button type="button" class="btn ghost small-btn" data-edit-time="'+r.date+'">✏️ تعديل الوقت</button>':"")
       +"</div>"
+      +(d&&ui.editTimeDate===r.date?timeEditorHtml(r.date,ed,d,tovApplied):"")
       +(!ov?'<div class="acts" style="align-items:center"><span class="muted small">תמריצים:</span>'
         +'<span class="small">חצי סיבוב ('+S.settings.halfRoundPay+' ₪)</span>'
         +'<button type="button" class="btn ghost small-btn" data-inc="half" data-delta="-1" data-date="'+r.date+'">−</button>'
@@ -669,8 +737,8 @@ function renderRoster(){
         +'<button type="button" class="btn ghost small-btn" data-inc="full" data-delta="-1" data-date="'+r.date+'">−</button>'
         +'<b>'+((incentives()[r.date]||{}).full||0)+'</b>'
         +'<button type="button" class="btn ghost small-btn" data-inc="full" data-delta="1" data-date="'+r.date+'">+</button>'
-        +(d&&d.endMin>1440?'<button type="button" class="btn ghost small-btn'+((incentives()[r.date]||{}).nightLine?" on":"")
-          +'" data-nightline="'+r.date+'">קווי לילה '+money(nightLineAmount(r.date,d.endMin,S.settings))+'</button>':"")
+        +(ed&&ed.endMin>1440?'<button type="button" class="btn ghost small-btn'+((incentives()[r.date]||{}).nightLine?" on":"")
+          +'" data-nightline="'+r.date+'">קווי לילה '+money(nightLineAmount(r.date,ed.endMin,S.settings))+'</button>':"")
         +'</div>':"")
       +"</div>";
   });
@@ -692,7 +760,65 @@ function renderRoster(){
   view.querySelectorAll("[data-explain]").forEach(function(b){
     b.onclick=function(){ ui.dutyCode=b.getAttribute("data-explain"); ui.tab="duty"; render(); window.scrollTo(0,0); };
   });
+  wireTimeEditors(dm);
   wireExtras(dm);
+}
+function timeEditorHtml(date,ed,d,tovApplied){
+  return '<div class="time-editor" data-time-editor="'+date+'">'
+    +'<b>تعديل وقت الشفت — '+weekdayOf(date)+" "+fmtDate(date)+'</b>'
+    +'<div class="grid2" style="margin-top:8px">'
+    +'<label class="f"><span>وقت البداية</span>'
+    +'<input type="text" inputmode="numeric" placeholder="07:04" data-time-start value="'+fmtTime(ed.startMin)+'"></label>'
+    +'<label class="f"><span>وقت النهاية</span>'
+    +'<input type="text" inputmode="numeric" placeholder="16:43" data-time-end value="'+fmtTime(ed.endMin)+'"></label>'
+    +'</div>'
+    +'<p class="muted small" style="margin:0 0 8px">النهاية بعد نص الليل: اكتبها مثل الروستر '
+    +'(مثال <span dir="ltr">25:16</span>) أو كساعة عادية (<span dir="ltr">01:16</span>) وبنفهم إنها فجر اليوم اللي بعده. '
+    +'بعد التعديل المجموع بينحسب من البداية للنهاية كامل — حتى لو السيدور مقسوم (سبليت) وبالروستر مجموعه أقل من الفرق. '
+    +'التعديل بينحفظ على جهازك بس وما بيغيّر الروستر عند غيرك.</p>'
+    +'<div class="row">'
+    +'<button type="button" class="btn small-btn" data-save-time="'+date+'">احفظ الوقت</button>'
+    +'<button type="button" class="btn ghost small-btn" data-cancel-time>إلغاء</button>'
+    +(tovApplied?'<button type="button" class="btn ghost small-btn" data-reset-time="'+date+'">رجوع لوقت الروستر</button>':"")
+    +'</div><div class="time-error" data-time-error></div></div>';
+}
+function wireTimeEditors(dm){
+  view.querySelectorAll("[data-edit-time]").forEach(function(b){
+    b.onclick=function(){
+      var date=b.getAttribute("data-edit-time");
+      ui.editTimeDate=(ui.editTimeDate===date)?"":date; render();
+      var box=view.querySelector('[data-time-editor="'+date+'"]');
+      if(box)box.scrollIntoView({behavior:"smooth",block:"center"});
+    };
+  });
+  view.querySelectorAll("[data-cancel-time]").forEach(function(b){
+    b.onclick=function(){ ui.editTimeDate=""; render(); };
+  });
+  view.querySelectorAll("[data-reset-time]").forEach(function(b){
+    b.onclick=function(){
+      delete S.timeOverrides[b.getAttribute("data-reset-time")];
+      ui.editTimeDate=""; save(); render(); toast("رجعنا لوقت الروستر ✓");
+    };
+  });
+  view.querySelectorAll("[data-save-time]").forEach(function(b){
+    b.onclick=function(){
+      var date=b.getAttribute("data-save-time");
+      var box=view.querySelector('[data-time-editor="'+date+'"]');
+      var err=box.querySelector("[data-time-error]");
+      var parsed=parseShiftTimes(box.querySelector("[data-time-start]").value,
+                                 box.querySelector("[data-time-end]").value);
+      if(parsed.error){ err.textContent="⚠️ "+parsed.error; return; }
+      var day=myCodes().filter(function(r){return r.date===date;})[0];
+      var duty=day?dm[day.code]:null;
+      if(duty&&parsed.startMin===duty.startMin&&parsed.endMin===duty.endMin){
+        delete S.timeOverrides[date]; /* same as roster: no override needed */
+      }else{
+        S.timeOverrides[date]={startMin:parsed.startMin,endMin:parsed.endMin,
+          code:day?day.code:""};
+      }
+      ui.editTimeDate=""; save(); render(); toast("انحفظ وقت الشفت المعدّل ✓");
+    };
+  });
 }
 function renderExtras(dm){
   var xs=extras().slice().sort(function(a,b){return a.date<b.date?-1:1;});
@@ -705,10 +831,28 @@ function renderExtras(dm){
   if(xs.length){
     html+="<table><tr><th>التاريخ</th><th>السيدور</th><th>الأوقات</th><th class=\"num\">المجموع</th><th></th></tr>"
       +xs.map(function(x){
-        return "<tr><td>"+weekdayOf(x.date)+" "+fmtDate(x.date)+'</td><td class="code">'+esc(x.code||"يدوي")
-          +'</td><td><span class="times" dir="ltr">'+fmtClock(x.startMin)+"–"+fmtClock(x.endMin)
+        var row="<tr><td>"+weekdayOf(x.date)+" "+fmtDate(x.date)+'</td><td class="code">'+esc(x.code||"يدوي")
+          +(x.edited?' <span class="tag edited">✏️ معدّل</span>':"")
+          +'</td><td><span class="times" dir="ltr">'+fmtTime(x.startMin)+"–"+fmtTime(x.endMin)
           +'</span></td><td class="num">'+fmtHours(x.totalMin)
-          +'</td><td><button type="button" class="btn ghost small-btn" data-del-extra="'+x.id+'">حذف</button></td></tr>';
+          +'</td><td><button type="button" class="btn ghost small-btn" data-edit-extra="'+x.id+'">✏️ تعديل الوقت</button> '
+          +'<button type="button" class="btn ghost small-btn" data-del-extra="'+x.id+'">حذف</button></td></tr>';
+        if(ui.editExtraId===x.id){
+          row+='<tr><td colspan="5"><div class="time-editor">'
+            +'<b>تعديل وقت الشفت — '+weekdayOf(x.date)+" "+fmtDate(x.date)+'</b>'
+            +'<div class="grid2" style="margin-top:8px">'
+            +'<label class="f"><span>وقت البداية</span>'
+            +'<input type="text" inputmode="numeric" data-extra-start value="'+fmtTime(x.startMin)+'"></label>'
+            +'<label class="f"><span>وقت النهاية</span>'
+            +'<input type="text" inputmode="numeric" data-extra-end value="'+fmtTime(x.endMin)+'"></label></div>'
+            +'<p class="muted small" style="margin:0 0 8px">النهاية بعد نص الليل بتقدر تكتبها '
+            +'<span dir="ltr">25:16</span> أو <span dir="ltr">01:16</span>. المجموع بينحسب من البداية للنهاية كامل.</p>'
+            +'<div class="row"><button type="button" class="btn small-btn" data-save-extra="'+x.id+'">احفظ الوقت</button>'
+            +'<button type="button" class="btn ghost small-btn" data-cancel-extra>إلغاء</button>'
+            +(x.edited&&x.code&&dm[x.code]?'<button type="button" class="btn ghost small-btn" data-reset-extra="'+x.id+'">رجوع لوقت الروستر</button>':"")
+            +'</div><div class="time-error" data-extra-error></div></div></td></tr>';
+        }
+        return row;
       }).join("")+"</table>";
   }else html+='<p class="muted">ما في شفتات إضافية مسجلة لهالشهر.</p>';
   html+='<h3>إضافة شفت</h3><div class="grid2">'
@@ -744,6 +888,39 @@ function wireExtras(dm){
     S.extras[mk].push({id:Date.now(),date:date,code:code,startMin:start,endMin:end,totalMin:total});
     save(); render(); toast("انضاف الشفت ✓");
   };
+  view.querySelectorAll("[data-edit-extra]").forEach(function(b){
+    b.onclick=function(){
+      var id=Number(b.getAttribute("data-edit-extra"));
+      ui.editExtraId=(ui.editExtraId===id)?null:id; render();
+    };
+  });
+  view.querySelectorAll("[data-cancel-extra]").forEach(function(b){
+    b.onclick=function(){ ui.editExtraId=null; render(); };
+  });
+  view.querySelectorAll("[data-save-extra]").forEach(function(b){
+    b.onclick=function(){
+      var mk=monthKey(),id=Number(b.getAttribute("data-save-extra"));
+      var x=(S.extras[mk]||[]).filter(function(e){return e.id===id;})[0]; if(!x)return;
+      var box=b.closest(".time-editor");
+      var parsed=parseShiftTimes(box.querySelector("[data-extra-start]").value,
+                                 box.querySelector("[data-extra-end]").value);
+      if(parsed.error){
+        box.querySelector("[data-extra-error]").textContent="⚠️ "+parsed.error; return;
+      }
+      x.startMin=parsed.startMin; x.endMin=parsed.endMin;
+      x.totalMin=parsed.endMin-parsed.startMin; x.edited=true;
+      ui.editExtraId=null; save(); render(); toast("انحفظ وقت الشفت المعدّل ✓");
+    };
+  });
+  view.querySelectorAll("[data-reset-extra]").forEach(function(b){
+    b.onclick=function(){
+      var mk=monthKey(),id=Number(b.getAttribute("data-reset-extra"));
+      var x=(S.extras[mk]||[]).filter(function(e){return e.id===id;})[0];
+      var d=x&&dm[x.code]; if(!d)return;
+      x.startMin=d.startMin; x.endMin=d.endMin; x.totalMin=d.totalMin; delete x.edited;
+      ui.editExtraId=null; save(); render(); toast("رجعنا لوقت الروستر ✓");
+    };
+  });
   view.querySelectorAll("[data-del-extra]").forEach(function(b){
     b.onclick=function(){
       var mk=monthKey(),id=Number(b.getAttribute("data-del-extra"));
@@ -833,8 +1010,8 @@ function copyText(text){
 
 /* ---------- swap rest rule ---------- */
 function absMin(date,min){ return Date.parse(date+"T00:00:00Z")/60000+min; }
-function dutyInterval(date,code,dm){
-  var d=dm[code]; if(!d)return null;
+function dutyInterval(date,code,dm,dutyOverride){
+  var d=dutyOverride||dm[code]; if(!d)return null;
   var start=absMin(date,d.startMin), end=absMin(date,d.endMin);
   if(end<=start)end+=1440;
   return {date:date,code:code,start:start,end:end};
@@ -848,7 +1025,11 @@ function workIntervals(driver,isMe,swapDate,swapCode,dm){
   dates.forEach(function(date,i){
     if(isMe&&mk[date])return; /* vacation/sick: no work, no rest constraint */
     var code=(date===swapDate)?swapCode:(ov[date]||codes[i]);
-    var iv=dutyInterval(date,code,dm); if(iv)out.push(iv);
+    /* My neighbouring days use my edited times; the swap date itself uses
+       the candidate duty's roster times (my edit for that date is cleared
+       when a swap is recorded). */
+    var eff=(isMe&&date!==swapDate)?effectiveDuty(date,dm[code]):null;
+    var iv=dutyInterval(date,code,dm,eff); if(iv)out.push(iv);
   });
   if(isMe)extras().forEach(function(x){
     var start=absMin(x.date,x.startMin),end=absMin(x.date,x.endMin);
@@ -900,7 +1081,7 @@ function renderSwap(){
     ui.swapDate=dates.filter(function(d){return d>=today;})[0]||dates[0];
   }
   var idx=dates.indexOf(ui.swapDate);
-  var mine=days[idx],myDuty=dm[mine.code];
+  var mine=days[idx],myDuty=effectiveDuty(ui.swapDate,dm[mine.code]);
   var minRestH=S.settings.minRestHours==null?8:S.settings.minRestHours;
   var rows=roster().drivers.filter(function(d){return d[0]!==S.driverNo;}).map(function(d){
     var code=d[2].split(" ")[idx],duty=dm[code];
@@ -921,7 +1102,8 @@ function renderSwap(){
         +weekdayOf(d)+" "+fmtDate(d)+" — شفتي "+esc(days[i].code)+"</option>";}).join("")
     +"</select></label>"
     +'<p>شفتك بهاليوم: <span class="code">'+esc(mine.code)+"</span> "
-    +(myDuty?dutyLine(myDuty):"")+'</p>'
+    +(myDuty?dutyLine(myDuty):"")
+    +(myDuty&&myDuty.edited?' <span class="tag edited">✏️ وقت معدّل</span>':"")+'</p>'
     +'<p class="muted small">شرط التبديل: راحة أقل إشي <b>'+minRestH+' ساعات</b> قبل الشفت وبعده، إلك وللزميل. '
     +'التصنيف: ✅ يمكن التبديل · ⚠️ تحذير راحة أقل من '+minRestH+' ساعات. '
     +'المسموح: <b>'+okCount+'</b> من '+rows.length+'، ومرتبين المسموح أولًا وبعدين الأقرب لساعاتك. '
@@ -992,12 +1174,18 @@ function renderSwap(){
           +"متأكد بدك تسجّل التبديل رغم التحذير؟";
         if(!confirm(warn))return;
       }
+      var clearedTime=timeOverride(ui.swapDate);
+      if(clearedTime&&!confirm("عندك تعديل وقت محفوظ على هاليوم. تسجيل التبديل رح يمسح التعديل "
+        +"وينحسب الشفت الجديد بوقت الروستر. (التراجع عن التبديل بيرجّع التعديل.) متأكد؟"))return;
       var mk=monthKey();
       S.overrides[mk]=S.overrides[mk]||{}; S.swapLog[mk]=S.swapLog[mk]||[];
-      S.swapLog[mk].push({id:Date.now(),date:ui.swapDate,otherNo:r.driver[0],
-        otherName:driverName(r.driver),oldCode:mine.code,newCode:r.code});
+      var entry={id:Date.now(),date:ui.swapDate,otherNo:r.driver[0],
+        otherName:driverName(r.driver),oldCode:mine.code,newCode:r.code};
+      if(clearedTime){ entry.clearedTimeOverride=clearedTime; delete S.timeOverrides[ui.swapDate]; }
+      S.swapLog[mk].push(entry);
       S.overrides[mk][ui.swapDate]=r.code;
-      save(); ui.swapMsg=""; render(); toast("انسجّل التبديل ✓");
+      save(); ui.swapMsg=""; render();
+      toast(clearedTime?"انسجّل التبديل وانمسح تعديل الوقت ✓":"انسجّل التبديل ✓");
     };
   });
   view.querySelectorAll("[data-undo]").forEach(function(b){
@@ -1008,7 +1196,10 @@ function renderSwap(){
       if(entry&&S.overrides[mk]){
         var still=(S.swapLog[mk]||[]).filter(function(l){return l.date===entry.date;});
         if(still.length)S.overrides[mk][entry.date]=still[still.length-1].newCode;
-        else delete S.overrides[mk][entry.date];
+        else{
+          delete S.overrides[mk][entry.date];
+          if(entry.clearedTimeOverride)S.timeOverrides[entry.date]=entry.clearedTimeOverride;
+        }
       }
       save(); render(); toast("تم التراجع");
     };
@@ -1167,7 +1358,8 @@ function renderMore(){
         if(!data||typeof data!=="object"||!data.settings)throw new Error("bad");
         S=data; S.settings=Object.assign({},DEFAULT_SETTINGS,S.settings||{});
         S.marks=S.marks||{}; S.extras=S.extras||{}; S.overrides=S.overrides||{};
-        S.swapLog=S.swapLog||{}; save(); ui.tab="roster"; render(); toast("استرجعت النسخة ✓");
+        S.swapLog=S.swapLog||{}; S.timeOverrides=S.timeOverrides||{};
+        save(); ui.tab="roster"; render(); toast("استرجعت النسخة ✓");
       }catch(err){ toast("الملف مش نسخة احتياطية صحيحة"); }
     });
   };
@@ -1499,7 +1691,7 @@ render();
 <script>recordVisit(); heartbeat(); setInterval(heartbeat,60000);</script>
 <script>
 /* PWA: offline shell + version check (web/GitHub Pages only; no-op in APK). */
-var APP_VERSION="1.5.0";
+var APP_VERSION="1.6.0";
 if("serviceWorker" in navigator && location.protocol.indexOf("http")===0
    && location.hostname!=="wardiyati.local"){
   navigator.serviceWorker.register("sw.js").catch(function(){});
