@@ -203,6 +203,7 @@ S.driverName = S.driverName||""; S.driverMonthKey = S.driverMonthKey||"";
 S.marks = S.marks||{}; S.extras = S.extras||{}; S.overrides = S.overrides||{}; S.incentives = S.incentives||{};
 S.swapLog = S.swapLog||{}; S.imported = S.imported||null; S.visits = S.visits||null;
 S.timeOverrides = (S.timeOverrides&&typeof S.timeOverrides==="object")?S.timeOverrides:{};
+S.selectedMonth = (typeof S.selectedMonth==="string")?S.selectedMonth:"";
 S.updateUrl = S.updateUrl||"";
 if(S.updateUrl.indexOf("USERNAME")>=0)S.updateUrl="";
 if(S.gh&&!S.gh.owner)S.gh.owner="moathhjkhalil-web";
@@ -263,6 +264,71 @@ function fetchOnlineRoster(manual){
     });
 }
 function monthKey(){ var r=roster(); return r.label+"|"+(r.dates[0]||""); }
+/* Calendar-month separation: a roster period can span two calendar
+   months (e.g. 29.11-31.12). Shifts, hours, salary and the monthly
+   report are each shown/counted for ONE calendar month at a time
+   (1st to last day), never mixed. The selector defaults to the
+   roster's main month (the month holding most roster dates). */
+var AR_MONTHS=["كانون الثاني","شباط","آذار","نيسان","أيار","حزيران",
+  "تموز","آب","أيلول","تشرين الأول","تشرين الثاني","كانون الأول"];
+function monthIdOf(date){ return String(date||"").slice(0,7); }
+function inMonth(date,mid){ return monthIdOf(date)===mid; }
+function calMonths(){
+  var seen={},out=[];
+  roster().dates.forEach(function(d){ seen[monthIdOf(d)]=1; });
+  extras().forEach(function(x){ if(x.date)seen[monthIdOf(x.date)]=1; });
+  Object.keys(seen).sort().forEach(function(mid){ out.push(mid); });
+  return out;
+}
+function mainMonthId(){
+  var counts={},best="",bestN=-1;
+  roster().dates.forEach(function(d){ var mid=monthIdOf(d);
+    counts[mid]=(counts[mid]||0)+1;
+    if(counts[mid]>bestN){ bestN=counts[mid]; best=mid; } });
+  return best;
+}
+function selectedMonth(){
+  var months=calMonths();
+  if(S.selectedMonth&&months.indexOf(S.selectedMonth)>=0)return S.selectedMonth;
+  return mainMonthId();
+}
+function setSelectedMonth(mid){ S.selectedMonth=mid; save(); render(); }
+function monthLabel(mid){
+  var p=mid.split("-"); return AR_MONTHS[Number(p[1])-1]+" "+p[0];
+}
+function monthFirst(mid){ return mid+"-01"; }
+function monthLast(mid){
+  var p=mid.split("-"),d=new Date(Number(p[0]),Number(p[1]),0);
+  return mid+"-"+("0"+d.getDate()).slice(-2);
+}
+/* Period of the selected month actually covered by this roster
+   (roster dates + extras in that month), clipped to 1st..last day. */
+function monthCoverage(mid){
+  var dates=roster().dates.filter(function(d){return inMonth(d,mid);});
+  extras().forEach(function(x){ if(inMonth(x.date,mid))dates.push(x.date); });
+  dates.sort();
+  var first=monthFirst(mid),last=monthLast(mid);
+  return {first:first,last:last,
+    from:dates.length&&dates[0]>first?dates[0]:first,
+    to:dates.length&&dates[dates.length-1]<last?dates[dates.length-1]:last,
+    full:!dates.length||(dates[0]<=first&&dates[dates.length-1]>=last)};
+}
+function monthSelectorHtml(){
+  var months=calMonths(),sel=selectedMonth();
+  if(months.length<2)return "";
+  return '<div class="row no-print" style="align-items:center;margin-bottom:10px">'
+    +'<span class="muted small"><b>الشهر:</b></span><span class="seg">'
+    +months.map(function(mid){
+      return '<button type="button" class="btn ghost small-btn'+(mid===sel?" on":"")
+        +'" data-month-select="'+mid+'">'+monthLabel(mid)+"</button>";
+    }).join("")+"</span>"
+    +'<span class="muted small">كل شهر لوحده: من 1 لآخر الشهر، بدون خلط مع شهر ثاني.</span></div>';
+}
+function wireMonthSelector(){
+  view.querySelectorAll("[data-month-select]").forEach(function(b){
+    b.onclick=function(){ setSelectedMonth(b.getAttribute("data-month-select")); };
+  });
+}
 function dutyMap(){
   var m={}; roster().duties.forEach(function(d){
     m[d[0]]={code:d[0],startMin:d[1],endMin:d[2],totalMin:d[3],type:TYPES[d[4]]||"Morning",
@@ -397,6 +463,54 @@ function parseShiftTimes(startStr,endStr){
     return {error:"مدة الشفت لازم تكون أكثر من صفر وأقل من 24 ساعة."};
   return {startMin:start,endMin:end};
 }
+/* Native clock-picker editing (1.9.0): <input type="time"> values are
+   always clock times (00:00-23:59), so an after-midnight end like
+   25:16 is shown as 01:16 with the "next day" box checked. Stored
+   minutes are unchanged from earlier versions (endMin may exceed
+   1440), so existing overrides keep working as-is. */
+function parsePickerTimes(startVal,endVal,nextDay){
+  function parse(v){
+    var m=/^(\d{1,2}):([0-5]\d)/.exec(String(v==null?"":v));
+    if(!m)return null;
+    var t=Number(m[1])*60+Number(m[2]);
+    return t<1440?t:null;
+  }
+  var start=parse(startVal),endClock=parse(endVal);
+  if(start==null||endClock==null)
+    return {error:"اختر وقت البداية ووقت النهاية من الساعة."};
+  if(endClock===start&&!nextDay)
+    return {error:"البداية والنهاية نفس الوقت — مدة الشفت صفر. صحّح الأوقات."};
+  var end=endClock+((nextDay||endClock<start)?1440:0);
+  if(end-start<=0||end-start>24*60)
+    return {error:"مدة الشفت لازم تكون أكثر من صفر وأقل من 24 ساعة — راجع وقت النهاية وعلامة «اليوم اللي بعده»."};
+  return {startMin:start,endMin:end,nextDay:end>=1440};
+}
+function pickerHintText(startMin,endMin){
+  var txt="المجموع "+fmtHours(endMin-startMin)+" ساعة";
+  if(endMin>=1440)txt+=" · النهاية "+fmtClock(endMin)+" فجر اليوم اللي بعده ("
+    +fmtTime(endMin)+" بصيغة الروستر)";
+  return txt;
+}
+/* Live hint + auto-check "next day" when the picked end clock time is
+   not after the start (i.e. it must mean after midnight). */
+function wirePickerHint(box,startSel,endSel,nextSel,hintSel){
+  var st=box.querySelector(startSel),en=box.querySelector(endSel),
+      nx=box.querySelector(nextSel),hint=box.querySelector(hintSel);
+  if(!st||!en||!nx||!hint)return;
+  function clockMin(v){ var m=/^(\d{1,2}):([0-5]\d)/.exec(v||"");
+    return m?Number(m[1])*60+Number(m[2]):null; }
+  function update(fromPicker){
+    var a=clockMin(st.value),b=clockMin(en.value);
+    if(a==null||b==null){ hint.textContent="اختر الوقتين من الساعة."; return; }
+    if(fromPicker)nx.checked=(b<=a);
+    var parsed=parsePickerTimes(st.value,en.value,nx.checked);
+    hint.textContent=parsed.error?("⚠️ "+parsed.error)
+      :pickerHintText(parsed.startMin,parsed.endMin);
+  }
+  st.addEventListener("change",function(){update(true);});
+  en.addEventListener("change",function(){update(true);});
+  nx.addEventListener("change",function(){update(false);});
+}
 
 /* ---------- formatting ---------- */
 function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g,function(c){
@@ -483,8 +597,11 @@ function incomeTaxBeforeCredits(taxable){
   }
   return tax;
 }
-function computeSalary(){
-  var s=S.settings,dm=dutyMap(),m=marks(),ords=sickOrdinals(),days=myCodes(),xs=extras();
+function computeSalary(mid){
+  mid=mid||selectedMonth();
+  var s=S.settings,dm=dutyMap(),m=marks(),ords=sickOrdinals();
+  var days=myCodes().filter(function(r){return inMonth(r.date,mid);});
+  var xs=extras().filter(function(x){return inMonth(x.date,mid);});
   var lines=[],workDays=0,vacationDays=0,sickDays=0,workedMin=0,ot125Min=0,ot150Min=0,
       nightMin=0,fridayMin=0,saturdayMin=0,otPremium=0,nightPremium=0,
       vacationValue=0,sickDeduction=0,sickPaidValue=0,nightsCount=0,longCount=0;
@@ -525,6 +642,7 @@ function computeSalary(){
   var inc=incentives(),halfRounds=0,fullRounds=0,nightLineCount=0,nightLineTotal=0;
   var codeByDate={}; days.forEach(function(r){codeByDate[r.date]=r.code;});
   Object.keys(inc).forEach(function(date){
+    if(!inMonth(date,mid))return; // other calendar month: counted there
     if(m[date])return; // vacation/sick day: no incentive
     halfRounds+=inc[date].half||0; fullRounds+=inc[date].full||0;
     if(inc[date].nightLine){
@@ -567,10 +685,10 @@ function computeSalary(){
   xs.forEach(function(x){ var wk=weekStart(x.date);
     weekMinutes[wk]=(weekMinutes[wk]||0)+x.totalMin; });
   var weeks=Object.keys(weekMinutes).sort().map(function(wk){return {weekStart:wk,minutes:weekMinutes[wk]};});
-  var restDays=0;
-  if(days.length){ var cur=days[0].date,last=days[days.length-1].date;
+  var restDays=0,cov=monthCoverage(mid);
+  if(days.length||xs.length){ var cur=cov.from,last=cov.to;
     while(cur<=last){ if(!workedDates[cur]&&!m[cur])restDays++; cur=addDays(cur,1); } }
-  return {halfRounds:halfRounds,fullRounds:fullRounds,halfRoundTotal:halfRoundTotal,fullRoundTotal:fullRoundTotal,nightLineTotal:nightLineTotal,nightLineCount:nightLineCount,workDays:workDays,vacationDays:vacationDays,sickDays:sickDays,workedMin:workedMin,
+  return {month:mid,halfRounds:halfRounds,fullRounds:fullRounds,halfRoundTotal:halfRoundTotal,fullRoundTotal:fullRoundTotal,nightLineTotal:nightLineTotal,nightLineCount:nightLineCount,workDays:workDays,vacationDays:vacationDays,sickDays:sickDays,workedMin:workedMin,
     ot125Min:ot125Min,ot150Min:ot150Min,nightMin:nightMin,fridayMin:fridayMin,saturdayMin:saturdayMin,
     lines:lines,gross:gross,pension:pension,study:study,niHealth:niHealth,incomeTax:incomeTax,
     taxBeforeCredits:taxBefore,credits:credits,net:net,nightsCount:nightsCount,longCount:longCount,
@@ -584,12 +702,19 @@ function computeSalary(){
    by the 42-hour week rule (100% up to 42, then 125/150), Saturday
    225%, night premium hours at 25%. Vacation/sick days are listed and
    counted separately; they add no worked hours (salary tab values them
-   inside/against the base salary). This is an app estimate, not the
-   official company report. */
+   inside/against the base salary). One calendar month only (1st to
+   last day, clipped to roster coverage for a partial month); days of
+   another month never enter the totals. The Friday 42-hour rule uses
+   Sun-Thu hours inside the selected month only, so a week split by
+   the month boundary counts only its in-month part. This is an app
+   estimate, not the official company report. */
 var HEB_DOW=["א","ב","ג","ד","ה","ו","ש"];
 function decHours(min){ return (min/60).toFixed(2); }
-function computeHoursReport(){
-  var s=S.settings,dm=dutyMap(),m=marks(),ords=sickOrdinals(),days=myCodes(),xs=extras();
+function computeHoursReport(mid){
+  mid=mid||selectedMonth();
+  var s=S.settings,dm=dutyMap(),m=marks(),ords=sickOrdinals();
+  var days=myCodes().filter(function(r){return inMonth(r.date,mid);});
+  var xs=extras().filter(function(x){return inMonth(x.date,mid);});
   var byDate={}; days.forEach(function(r){byDate[r.date]=r;});
   var sunThuByWeek={};
   days.forEach(function(r){
@@ -618,11 +743,10 @@ function computeHoursReport(){
     tot.present+=row.present; tot.regular+=row.regular; tot.at100+=row.at100;
     tot.at125+=row.at125; tot.at150+=row.at150; tot.at225+=row.at225; tot.night+=row.night;
   }
-  if(!days.length)return {rows:rows,totals:tot,workDays:0,vacationDays:0,sickDays:0,sickPaidDays:0};
+  var cov=monthCoverage(mid);
   var extrasByDate={};
   xs.forEach(function(x){ (extrasByDate[x.date]=extrasByDate[x.date]||[]).push(x); });
-  var cur=days[0].date,last=days[days.length-1].date;
-  xs.forEach(function(x){ if(x.date<cur)cur=x.date; if(x.date>last)last=x.date; });
+  var cur=cov.from,last=cov.to;
   while(cur<=last){
     var r=byDate[cur],ov=m[cur];
     if(r&&ov&&ov.status==="vacation"){
@@ -647,8 +771,8 @@ function computeHoursReport(){
         :dow(cur)===5?"יום שישי (جمعة)":"מנוחה (راحة)"});
     cur=addDays(cur,1);
   }
-  return {rows:rows,totals:tot,workDays:workDays,vacationDays:vacationDays,
-    sickDays:sickDays,sickPaidDays:sickPaidDays};
+  return {month:mid,coverage:cov,rows:rows,totals:tot,workDays:workDays,
+    vacationDays:vacationDays,sickDays:sickDays,sickPaidDays:sickPaidDays};
 }
 function explainDuty(d,s){
   var f=dutyFacts(d,s),out=[];
@@ -783,23 +907,32 @@ function setMark(date,status){
   save(); render();
 }
 function renderRoster(){
-  var dm=dutyMap(),m=marks(),ords=sickOrdinals(),days=myCodes(),today=todayIso();
-  var sal=computeSalary();
-  var html='<section class="card"><h2>روستري — '+esc(roster().label)+'</h2>'
+  var dm=dutyMap(),m=marks(),ords=sickOrdinals(),today=todayIso();
+  var mid=selectedMonth(),allDays=myCodes();
+  var days=allDays.filter(function(r){return inMonth(r.date,mid);});
+  var otherCount=allDays.length-days.length;
+  var sal=computeSalary(mid);
+  var html='<section class="card"><h2>روستري — '+esc(monthLabel(mid))+'</h2>'
+    +monthSelectorHtml()
     +'<div class="stats">'
     +'<div class="stat"><b>'+sal.workDays+'</b><span>أيام شغل</span></div>'
     +'<div class="stat"><b>'+fmtHours(sal.workedMin)+'</b><span>ساعات شغل</span></div>'
     +'<div class="stat"><b>'+sal.longCount+'</b><span>سيدوريم طوال</span></div>'
     +'<div class="stat"><b>'+sal.nightsCount+'</b><span>ليالي</span></div>'
     +'<div class="stat"><b>'+money(sal.net)+'</b><span>نتو تقديري</span></div>'
-    +'</div><p class="muted small">اضغط «عطلة» أو «مرضية» على أي يوم عشان ينحسب صح بالمعاش. '
+    +'</div><p class="muted small">الأرقام فوق وشفتات هالصفحة لشهر '+esc(monthLabel(mid))
+    +' بس (من 1 لآخر الشهر).'
+    +(otherCount?' في '+otherCount+' يوم من شهر ثاني بنفس الروستر — اختر الشهر من فوق عشان تشوف شفتاته، وما بينخلطوا مع هالشهر.':"")
+    +' اضغط «عطلة» أو «مرضية» على أي يوم عشان ينحسب صح بالمعاش. '
     +'أجر المرضية: أول يوم '+S.settings.sickDay1Pct+'%، ثاني وثالث يوم '+S.settings.sickDay23Pct
     +'%, ومن الرابع '+S.settings.sickDay4PlusPct+'%.</p></section>';
   var lastWeek="";
   days.forEach(function(r){
     var wk=weekStart(r.date);
     if(wk!==lastWeek){ lastWeek=wk;
-      html+='<div class="week-title">أسبوع '+fmtDate(wk)+" – "+fmtDate(addDays(wk,6))+"</div>"; }
+      var wFrom=wk<monthFirst(mid)?monthFirst(mid):wk;
+      var wTo=addDays(wk,6)>monthLast(mid)?monthLast(mid):addDays(wk,6);
+      html+='<div class="week-title">أسبوع '+fmtDate(wFrom)+" – "+fmtDate(wTo)+"</div>"; }
     var d=dm[r.code],ov=m[r.date],ed=effectiveDuty(r.date,d);
     var tov=timeOverride(r.date),tovApplied=timeOverrideApplied(r.date,d);
     html+='<div class="day'+(r.date===today?" today":"")+'"><div class="head">'
@@ -847,6 +980,7 @@ function renderRoster(){
   });
   html+=renderExtras(dm);
   view.innerHTML=html;
+  wireMonthSelector();
   view.querySelectorAll("[data-mark]").forEach(function(b){
     b.onclick=function(){
       var date=b.getAttribute("data-date"),st=b.getAttribute("data-mark");
@@ -870,13 +1004,18 @@ function timeEditorHtml(date,ed,d,tovApplied){
   return '<div class="time-editor" data-time-editor="'+date+'">'
     +'<b>تعديل وقت الشفت — '+weekdayOf(date)+" "+fmtDate(date)+'</b>'
     +'<div class="grid2" style="margin-top:8px">'
-    +'<label class="f"><span>وقت البداية</span>'
-    +'<input type="text" inputmode="numeric" placeholder="07:04" data-time-start value="'+fmtTime(ed.startMin)+'"></label>'
-    +'<label class="f"><span>وقت النهاية</span>'
-    +'<input type="text" inputmode="numeric" placeholder="16:43" data-time-end value="'+fmtTime(ed.endMin)+'"></label>'
+    +'<label class="f"><span>وقت البداية 🕐</span>'
+    +'<input type="time" step="60" data-time-start value="'+fmtClock(ed.startMin)+'"></label>'
+    +'<label class="f"><span>وقت النهاية 🕐</span>'
+    +'<input type="time" step="60" data-time-end value="'+fmtClock(ed.endMin)+'"></label>'
     +'</div>'
-    +'<p class="muted small" style="margin:0 0 8px">النهاية بعد نص الليل: اكتبها مثل الروستر '
-    +'(مثال <span dir="ltr">25:16</span>) أو كساعة عادية (<span dir="ltr">01:16</span>) وبنفهم إنها فجر اليوم اللي بعده. '
+    +'<label class="row" style="align-items:center;margin:0 0 6px;cursor:pointer">'
+    +'<input type="checkbox" data-time-nextday'+(ed.endMin>=1440?" checked":"")+'>'
+    +'<span>النهاية باليوم اللي بعده (بعد نص الليل)</span></label>'
+    +'<p class="muted small" style="margin:0 0 8px">اضغط على الساعة واختر الوقت — ما في داعي تكتب إشي. '
+    +'إذا النهاية بعد نص الليل اخترها كساعة عادية (مثال <span dir="ltr">01:16</span>) وعلّم «اليوم اللي بعده»، '
+    +'وإذا اخترت نهاية قبل البداية بنفهم لحالنا إنها فجر اليوم اللي بعده. '
+    +'<b data-time-hint>'+pickerHintText(ed.startMin,ed.endMin)+'</b><br>'
     +'بعد التعديل المجموع بينحسب من البداية للنهاية كامل — حتى لو السيدور مقسوم (سبليت) وبالروستر مجموعه أقل من الفرق. '
     +'التعديل بينحفظ على جهازك بس وما بيغيّر الروستر عند غيرك.</p>'
     +'<div class="row">'
@@ -891,7 +1030,9 @@ function wireTimeEditors(dm){
       var date=b.getAttribute("data-edit-time");
       ui.editTimeDate=(ui.editTimeDate===date)?"":date; render();
       var box=view.querySelector('[data-time-editor="'+date+'"]');
-      if(box)box.scrollIntoView({behavior:"smooth",block:"center"});
+      if(box){ wirePickerHint(box,"[data-time-start]","[data-time-end]",
+          "[data-time-nextday]","[data-time-hint]");
+        box.scrollIntoView({behavior:"smooth",block:"center"}); }
     };
   });
   view.querySelectorAll("[data-cancel-time]").forEach(function(b){
@@ -908,8 +1049,9 @@ function wireTimeEditors(dm){
       var date=b.getAttribute("data-save-time");
       var box=view.querySelector('[data-time-editor="'+date+'"]');
       var err=box.querySelector("[data-time-error]");
-      var parsed=parseShiftTimes(box.querySelector("[data-time-start]").value,
-                                 box.querySelector("[data-time-end]").value);
+      var parsed=parsePickerTimes(box.querySelector("[data-time-start]").value,
+        box.querySelector("[data-time-end]").value,
+        box.querySelector("[data-time-nextday]").checked);
       if(parsed.error){ err.textContent="⚠️ "+parsed.error; return; }
       var day=myCodes().filter(function(r){return r.date===date;})[0];
       var duty=day?dm[day.code]:null;
@@ -924,11 +1066,14 @@ function wireTimeEditors(dm){
   });
 }
 function renderExtras(dm){
-  var xs=extras().slice().sort(function(a,b){return a.date<b.date?-1:1;});
+  var mid=selectedMonth();
+  var xs=extras().filter(function(x){return inMonth(x.date,mid);})
+    .slice().sort(function(a,b){return a.date<b.date?-1:1;});
   var codes=Object.keys(dm).sort();
-  var dates=roster().dates;
-  var defDate=addDays(dates[dates.length-1],-2); /* Friday of last week */
-  var html='<section class="card"><h2>شفتات جمعة وسبت إضافية</h2>'
+  var dates=roster().dates.filter(function(d){return inMonth(d,mid);});
+  var defDate=dates.length?addDays(dates[dates.length-1],-2):monthLast(mid);
+  if(!inMonth(defDate,mid))defDate=dates.length?dates[dates.length-1]:monthLast(mid);
+  var html='<section class="card"><h2>شفتات جمعة وسبت إضافية — '+esc(monthLabel(mid))+'</h2>'
     +'<p class="muted small">الروستر أحد–خميس بس. إذا اشتغلت جمعة أو سبت، ضيف الشفت هون: '
     +'الجمعة بتنحسب حسب حد 42 ساعة بالأسبوع، والسبت 225%.</p>';
   if(xs.length){
@@ -944,12 +1089,17 @@ function renderExtras(dm){
           row+='<tr><td colspan="5"><div class="time-editor">'
             +'<b>تعديل وقت الشفت — '+weekdayOf(x.date)+" "+fmtDate(x.date)+'</b>'
             +'<div class="grid2" style="margin-top:8px">'
-            +'<label class="f"><span>وقت البداية</span>'
-            +'<input type="text" inputmode="numeric" data-extra-start value="'+fmtTime(x.startMin)+'"></label>'
-            +'<label class="f"><span>وقت النهاية</span>'
-            +'<input type="text" inputmode="numeric" data-extra-end value="'+fmtTime(x.endMin)+'"></label></div>'
-            +'<p class="muted small" style="margin:0 0 8px">النهاية بعد نص الليل بتقدر تكتبها '
-            +'<span dir="ltr">25:16</span> أو <span dir="ltr">01:16</span>. المجموع بينحسب من البداية للنهاية كامل.</p>'
+            +'<label class="f"><span>وقت البداية 🕐</span>'
+            +'<input type="time" step="60" data-extra-start value="'+fmtClock(x.startMin)+'"></label>'
+            +'<label class="f"><span>وقت النهاية 🕐</span>'
+            +'<input type="time" step="60" data-extra-end value="'+fmtClock(x.endMin)+'"></label></div>'
+            +'<label class="row" style="align-items:center;margin:0 0 6px;cursor:pointer">'
+            +'<input type="checkbox" data-extra-nextday'+(x.endMin>=1440?" checked":"")+'>'
+            +'<span>النهاية باليوم اللي بعده (بعد نص الليل)</span></label>'
+            +'<p class="muted small" style="margin:0 0 8px">اضغط على الساعة واختر الوقت. '
+            +'النهاية بعد نص الليل اخترها كساعة عادية (مثال <span dir="ltr">01:16</span>) وعلّم «اليوم اللي بعده». '
+            +'<b data-extra-hint>'+pickerHintText(x.startMin,x.endMin)+'</b> '
+            +'المجموع بينحسب من البداية للنهاية كامل.</p>'
             +'<div class="row"><button type="button" class="btn small-btn" data-save-extra="'+x.id+'">احفظ الوقت</button>'
             +'<button type="button" class="btn ghost small-btn" data-cancel-extra>إلغاء</button>'
             +(x.edited&&x.code&&dm[x.code]?'<button type="button" class="btn ghost small-btn" data-reset-extra="'+x.id+'">رجوع لوقت الروستر</button>':"")
@@ -957,7 +1107,7 @@ function renderExtras(dm){
         }
         return row;
       }).join("")+"</table>";
-  }else html+='<p class="muted">ما في شفتات إضافية مسجلة لهالشهر.</p>';
+  }else html+='<p class="muted">ما في شفتات إضافية مسجلة بشهر '+esc(monthLabel(mid))+'. الشفت الإضافي بينحسب بشهر تاريخه.</p>';
   html+='<h3>إضافة شفت</h3><div class="grid2">'
     +'<label class="f"><span>التاريخ</span><input type="date" id="exDate" value="'+defDate+'"></label>'
     +'<label class="f"><span>سيدور من الروستر (اختياري)</span><select id="exCode">'
@@ -995,6 +1145,9 @@ function wireExtras(dm){
     b.onclick=function(){
       var id=Number(b.getAttribute("data-edit-extra"));
       ui.editExtraId=(ui.editExtraId===id)?null:id; render();
+      var box=view.querySelector("[data-extra-start]");
+      if(box)wirePickerHint(box.closest(".time-editor"),"[data-extra-start]",
+        "[data-extra-end]","[data-extra-nextday]","[data-extra-hint]");
     };
   });
   view.querySelectorAll("[data-cancel-extra]").forEach(function(b){
@@ -1005,8 +1158,9 @@ function wireExtras(dm){
       var mk=monthKey(),id=Number(b.getAttribute("data-save-extra"));
       var x=(S.extras[mk]||[]).filter(function(e){return e.id===id;})[0]; if(!x)return;
       var box=b.closest(".time-editor");
-      var parsed=parseShiftTimes(box.querySelector("[data-extra-start]").value,
-                                 box.querySelector("[data-extra-end]").value);
+      var parsed=parsePickerTimes(box.querySelector("[data-extra-start]").value,
+        box.querySelector("[data-extra-end]").value,
+        box.querySelector("[data-extra-nextday]").checked);
       if(parsed.error){
         box.querySelector("[data-extra-error]").textContent="⚠️ "+parsed.error; return;
       }
@@ -1389,14 +1543,16 @@ function renderSwap(){
 
 /* ---------- monthly hours report UI ---------- */
 function hoursReportHtml(){
-  var rep=computeHoursReport(),t=rep.totals,me=driverByNo(S.driverNo);
+  var rep=computeHoursReport(),t=rep.totals,me=driverByNo(S.driverNo),cov=rep.coverage;
   function cell(min){ return '<td class="num">'+(min?decHours(min):"—")+"</td>"; }
-  var html='<section class="card" id="hoursReport"><h2>דוח שעתי חודשי — تقرير ساعات شهري</h2>'
-    +'<p class="muted small" style="margin:0 0 4px">'+esc(roster().label)
+  var html='<section class="card" id="hoursReport"><h2>דוח שעתי חודשי — تقرير ساعات شهري — '
+    +esc(monthLabel(rep.month))+'</h2>'
+    +'<p class="muted small" style="margin:0 0 4px">الفترة: '+fmtDate(cov.from)+" – "+fmtDate(cov.to)
+    +(cov.full?" (من 1 لآخر الشهر)":" (جزء الشهر المغطى بالروستر الحالي بس)")
     +' · '+(me?("#"+me[0]+" "+esc(driverName(me))):"")
     +' · انعمل بتاريخ '+fmtDate(todayIso())+'</p>'
     +'<p class="warn-box" style="margin-bottom:10px">تقدير من التطبيق، مش הדוח الرسمي من الشركة. '
-    +'بينحسب من الروستر مع التبديلات وتعديلات الوقت وشفتات الجمعة/السبت وعلامات العطلة/المرضية المسجلة عندك.</p>'
+    +'بينحسب لشهر '+esc(monthLabel(rep.month))+' لوحده من الروستر مع التبديلات وتعديلات الوقت وشفتات الجمعة/السبت وعلامات العطلة/المرضية المسجلة عندك — أيام أي شهر ثاني ما بتدخل فيه.</p>'
     +'<div class="row no-print" style="margin-bottom:12px">'
     +'<button type="button" class="btn" id="reportPrint">🖨️ طباعة / حفظ PDF</button>'
     +'<button type="button" class="btn ghost" id="reportCsv">⬇️ تنزيل CSV</button></div>'
@@ -1443,7 +1599,8 @@ function hoursReportCsv(){
   function q(v){ v=String(v==null?"":v); return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v; }
   function n(min){ return min?decHours(min):""; }
   var lines=[];
-  lines.push(["דוח שעתי חודשי",roster().label].map(q).join(","));
+  lines.push(["דוח שעתי חודשי",monthLabel(rep.month),
+    fmtDate(rep.coverage.from)+" - "+fmtDate(rep.coverage.to)].map(q).join(","));
   lines.push(["נהג",me?("#"+me[0]+" "+driverName(me)):""].map(q).join(","));
   lines.push(["הופק",fmtDate(todayIso()),"تقدير من التطبيق، مش הדוח الرسمي"].map(q).join(","));
   lines.push(["תאריך","יום","פעילות","כניסה","יציאה","סה\"כ נוכח","רגילות","100%","125%","150%","225%","ת.ליל 25%"].map(q).join(","));
@@ -1459,8 +1616,11 @@ function hoursReportCsv(){
 
 /* ---------- salary ---------- */
 function renderSalary(){
-  var s=S.settings,sal=computeSalary();
-  var html='<section class="card"><h2>متتبّع المعاش — '+esc(roster().label)+'</h2>'
+  var s=S.settings,mid=selectedMonth(),sal=computeSalary(mid),cov=monthCoverage(mid);
+  var html='<section class="card"><h2>متتبّع المعاش — '+esc(monthLabel(mid))+'</h2>'
+    +monthSelectorHtml()
+    +(cov.full?"":'<p class="warn-box">هالشهر مغطى جزئيًا بالروستر الحالي ('
+      +fmtDate(cov.from)+" – "+fmtDate(cov.to)+')، فالساعات من أيامه بس؛ الأساسي والנסיעות كاملين مثل ما هم بالإعدادات.</p>')
     +'<div class="muted">نتو تقديري</div><div class="big-net">'+money(sal.net)+"</div>"
     +'<div class="muted">برוטו '+money(sal.gross)+' · أجر ساعة '+s.hourlyRate+' ₪ · نقاط استحقاق '
     +s.taxPoints+"</div>"
@@ -1509,13 +1669,14 @@ function renderSalary(){
     +'<li>علّم زر «קווי לילה» على اليوم اللي اشتغلت فيه خط ليل فعليًا، والمبلغ بينحسب لحاله حسب ساعة انتهاء السيدور.</li>'
     +'</ul></section>';
   view.innerHTML=html;
+  wireMonthSelector();
   document.getElementById("reportPrint").onclick=function(){
     document.body.classList.add("printing-report");
     window.print();
     setTimeout(function(){document.body.classList.remove("printing-report");},600);
   };
   document.getElementById("reportCsv").onclick=function(){
-    download("דוח-שעתי-"+roster().label+".csv",hoursReportCsv(),"text/csv;charset=utf-8");
+    download("דוח-שעתי-"+monthLabel(selectedMonth())+".csv",hoursReportCsv(),"text/csv;charset=utf-8");
     toast("اننزّل ملف CSV ✓");
   };
 }
@@ -1952,7 +2113,7 @@ render();
 <script>recordVisit(); heartbeat(); setInterval(heartbeat,60000);</script>
 <script>
 /* PWA: offline shell + version check (web/GitHub Pages only; no-op in APK). */
-var APP_VERSION="1.8.0";
+var APP_VERSION="1.9.0";
 if("serviceWorker" in navigator && location.protocol.indexOf("http")===0
    && location.hostname!=="wardiyati.local"){
   navigator.serviceWorker.register("sw.js").catch(function(){});
